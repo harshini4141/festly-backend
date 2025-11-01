@@ -1,4 +1,5 @@
-import mysql from 'mysql2/promise';
+import pkg from 'pg';
+const { Pool } = pkg;
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
 import path from 'path';
@@ -9,45 +10,32 @@ dotenv.config({ path: path.join(__dirname, '.env') });
 
 const {
   DB_HOST = '127.0.0.1',
-  DB_PORT = '3306',
+  DB_PORT = '5432',
   DB_USER = 'root',
   DB_PASSWORD = '',
-  DB_NAME = 'festy_db',
+  DB_NAME = 'festlydb',
 } = process.env;
 
 export let pool = null;
 
 export async function initDb() {
-  // Create database if it doesn't exist using a server-level connection
-  const serverConn = await mysql.createConnection({
-    host: DB_HOST,
-    port: Number(DB_PORT),
-    user: DB_USER,
-    password: DB_PASSWORD,
-    multipleStatements: true,
-  });
-  try {
-    await serverConn.query(`CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\``);
-  } finally {
-    await serverConn.end();
-  }
-
-  // Now create a pool connected to the database
-  pool = mysql.createPool({
+  // Create pool connected to the database
+  pool = new Pool({
     host: DB_HOST,
     port: Number(DB_PORT),
     user: DB_USER,
     password: DB_PASSWORD,
     database: DB_NAME,
-    waitForConnections: true,
-    connectionLimit: 10,
-    queueLimit: 0,
+    ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false,
+    max: 10,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 2000,
   });
 
-  const conn = await pool.getConnection();
+  const client = await pool.connect();
   try {
     // Users table for authentication
-    await conn.query(`
+    await client.query(`
       CREATE TABLE IF NOT EXISTS users (
         id VARCHAR(32) PRIMARY KEY,
         name VARCHAR(255) NOT NULL,
@@ -56,24 +44,24 @@ export async function initDb() {
         role VARCHAR(50) NOT NULL,
         phone VARCHAR(50) NULL,
         address VARCHAR(255) NULL,
-        created_at DATETIME NOT NULL
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        created_at TIMESTAMP NOT NULL
+      );
     `);
 
     // Customers table
-    await conn.query(`
+    await client.query(`
       CREATE TABLE IF NOT EXISTS customers (
         id VARCHAR(32) PRIMARY KEY,
         name VARCHAR(255) NOT NULL,
         email VARCHAR(255) NOT NULL,
         phone VARCHAR(50) NULL,
         address VARCHAR(255) NULL,
-        created_at DATETIME NOT NULL
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        created_at TIMESTAMP NOT NULL
+      );
     `);
 
     // Vendors table
-    await conn.query(`
+    await client.query(`
       CREATE TABLE IF NOT EXISTS vendors (
         id VARCHAR(32) PRIMARY KEY,
         name VARCHAR(255) NOT NULL,
@@ -83,12 +71,12 @@ export async function initDb() {
         email VARCHAR(255) NULL,
         rating FLOAT NOT NULL DEFAULT 0,
         orders_completed INT NOT NULL DEFAULT 0,
-        created_at DATETIME NOT NULL
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        created_at TIMESTAMP NOT NULL
+      );
     `);
 
     // Orders table
-    await conn.query(`
+    await client.query(`
       CREATE TABLE IF NOT EXISTS orders (
         id VARCHAR(32) PRIMARY KEY,
         customer_name VARCHAR(255) NOT NULL,
@@ -107,65 +95,71 @@ export async function initDb() {
         status VARCHAR(50) NOT NULL,
         review_rating INT NULL,
         review_comment TEXT NULL,
-        created_at DATETIME NOT NULL
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        created_at TIMESTAMP NOT NULL
+      );
     `);
 
-    // Ensure new columns exist on existing deployments (compatibly)
-    const [cols] = await conn.query(
-      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'orders'`,
-      [DB_NAME]
-    );
-    const existingCols = new Set(cols.map(c => c.COLUMN_NAME));
-    if (!existingCols.has('customer_id')) {
-      await conn.query(`ALTER TABLE orders ADD COLUMN customer_id VARCHAR(32) NULL`);
-    }
-    if (!existingCols.has('customer_email')) {
-      await conn.query(`ALTER TABLE orders ADD COLUMN customer_email VARCHAR(255) NULL`);
-    }
-    if (!existingCols.has('customer_phone')) {
-      await conn.query(`ALTER TABLE orders ADD COLUMN customer_phone VARCHAR(50) NULL`);
-    }
-    if (!existingCols.has('vendor_id')) {
-      await conn.query(`ALTER TABLE orders ADD COLUMN vendor_id VARCHAR(32) NULL`);
-    }
-    if (!existingCols.has('vendor_name')) {
-      await conn.query(`ALTER TABLE orders ADD COLUMN vendor_name VARCHAR(255) NULL`);
-    }
-    if (!existingCols.has('vendor_email')) {
-      await conn.query(`ALTER TABLE orders ADD COLUMN vendor_email VARCHAR(255) NULL`);
-    }
-    if (!existingCols.has('vendor_phone')) {
-      await conn.query(`ALTER TABLE orders ADD COLUMN vendor_phone VARCHAR(50) NULL`);
-    }
-    if (!existingCols.has('review_rating')) {
-      await conn.query(`ALTER TABLE orders ADD COLUMN review_rating INT NULL`);
-    }
-    if (!existingCols.has('review_comment')) {
-      await conn.query(`ALTER TABLE orders ADD COLUMN review_comment TEXT NULL`);
+    // Check and add columns if they don't exist (PostgreSQL compatible)
+    const checkColumn = async (table, column) => {
+      const res = await client.query(
+        `SELECT column_name FROM information_schema.columns WHERE table_name=$1 AND column_name=$2`,
+        [table, column]
+      );
+      return res.rows.length > 0;
+    };
+
+    // Add missing columns to orders table
+    const ordersColumns = [
+      { name: 'customer_id', type: 'VARCHAR(32) NULL' },
+      { name: 'customer_email', type: 'VARCHAR(255) NULL' },
+      { name: 'customer_phone', type: 'VARCHAR(50) NULL' },
+      { name: 'vendor_id', type: 'VARCHAR(32) NULL' },
+      { name: 'vendor_name', type: 'VARCHAR(255) NULL' },
+      { name: 'vendor_email', type: 'VARCHAR(255) NULL' },
+      { name: 'vendor_phone', type: 'VARCHAR(50) NULL' },
+      { name: 'review_rating', type: 'INT NULL' },
+      { name: 'review_comment', type: 'TEXT NULL' },
+    ];
+
+    for (const col of ordersColumns) {
+      if (!(await checkColumn('orders', col.name))) {
+        await client.query(`ALTER TABLE orders ADD COLUMN ${col.name} ${col.type}`);
+      }
     }
 
     // Password reset tokens table
-    await conn.query(`
+    await client.query(`
       CREATE TABLE IF NOT EXISTS password_reset_tokens (
-        id INT AUTO_INCREMENT PRIMARY KEY,
+        id SERIAL PRIMARY KEY,
         user_id VARCHAR(32) NOT NULL,
         token VARCHAR(255) NOT NULL,
-        expires_at DATETIME NOT NULL,
+        expires_at TIMESTAMP NOT NULL,
         used BOOLEAN DEFAULT FALSE,
-        created_at DATETIME NOT NULL,
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-        INDEX idx_token (token),
-        INDEX idx_expires (expires_at)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        created_at TIMESTAMP NOT NULL
+      );
     `);
+
+    // Create indexes if they don't exist
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_token ON password_reset_tokens(token)`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_expires ON password_reset_tokens(expires_at)`);
+
   } finally {
-    conn.release();
+    client.release();
   }
 }
 
 export async function query(sql, params) {
   if (!pool) throw new Error('Database not initialized. Call initDb() first.');
-  const [rows] = await pool.execute(sql, params);
-  return rows;
+  
+  // Convert MySQL ? placeholders to PostgreSQL $1, $2, etc.
+  let pgSql = sql;
+  let paramIndex = 1;
+  while (pgSql.includes('?')) {
+    pgSql = pgSql.replace('?', `$${paramIndex}`);
+    paramIndex++;
+  }
+  
+  const result = await pool.query(pgSql, params);
+  return result.rows;
 }
+
