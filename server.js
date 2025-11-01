@@ -462,7 +462,7 @@ app.post('/api/vendor/orders/accept', async (req, res) => {
     
     // Update order status and vendor contact
     await query(
-      'UPDATE orders SET status = "confirmed", vendor_email = ?, vendor_phone = ? WHERE id = ? AND (vendor_id = ? OR LOWER(TRIM(vendor_name)) = LOWER(TRIM(?)) OR vendor_id IN (SELECT id FROM vendors WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))))',
+      "UPDATE orders SET status = 'confirmed', vendor_email = ?, vendor_phone = ? WHERE id = ? AND (vendor_id = ? OR LOWER(TRIM(vendor_name)) = LOWER(TRIM(?)) OR vendor_id IN (SELECT id FROM vendors WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))))",
       [finalVendorEmail, finalVendorPhone, orderId, vendorId || null, vendorName || null, vendorEmail || null]
     );
     
@@ -497,7 +497,7 @@ app.post('/api/vendor/orders/complete', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Missing orderId and vendor identity' });
     }
     await query(
-      'UPDATE orders SET status = "completed" WHERE id = ? AND (vendor_id = ? OR LOWER(TRIM(vendor_name)) = LOWER(TRIM(?)) OR vendor_id IN (SELECT id FROM vendors WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))))',
+      "UPDATE orders SET status = 'completed' WHERE id = ? AND (vendor_id = ? OR LOWER(TRIM(vendor_name)) = LOWER(TRIM(?)) OR vendor_id IN (SELECT id FROM vendors WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))))",
       [orderId, vendorId || null, vendorName || null, vendorEmail || null]
     );
     const rows = await query('SELECT * FROM orders WHERE id = ?', [orderId]);
